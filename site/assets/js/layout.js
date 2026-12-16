@@ -50,6 +50,7 @@ export const NAV = [
     ['mercado-de-trabajo', 'Mercado de trabajo'], ['precios', 'Precios'], ['finanzas-publicas', 'Finanzas públicas'],
     ['actividad-y-demanda', 'Actividad y demanda'], ['sentimiento', 'Sentimiento'], ['comercio-exterior-de-espana', 'Comercio exterior de España']) },
   { id: 'calendario', label: 'Calendario', path: 'pages/calendario.html' },
+  { id: 'series', label: 'Series', path: 'pages/series.html' },
 ];
 
 const SOURCES = [

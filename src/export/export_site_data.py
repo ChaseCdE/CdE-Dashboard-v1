@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .core import PROCESSED_DIR, SITE_DATA_DIR, CONTRACT_VERSION, build_dataset, manifest_entry, now_utc
 from . import calendar as release_calendar
-from . import releases
+from . import catalog, releases
 from .registry import DATASETS
 
 
@@ -91,6 +91,8 @@ def main(argv=None) -> int:
 
     manifest = {"contract_version": CONTRACT_VERSION, "generated_at": generated_at, "datasets": entries}
     write_json(target / "manifest.json", manifest)
+    # "Índice de series" page (src/export/catalog.py): read back from the files just written.
+    write_json(target / "catalog.json", catalog.build(target, manifest))
 
     # "Últimos datos" log (src/export/releases.py): compares with the manifest being replaced.
     # A partial export (--only) leaves it unchanged.

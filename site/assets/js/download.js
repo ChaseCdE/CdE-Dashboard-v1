@@ -25,7 +25,7 @@ function csvCell(v) {
   return /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-function toCsv(rows) {
+export function toCsv(rows) {
   return '﻿' + rows.map((r) => r.map(csvCell).join(';')).join('\r\n') + '\r\n';
 }
 
@@ -57,7 +57,7 @@ export function cardMeta(card) {
   };
 }
 
-function metaRows(meta, extra = []) {
+export function metaRows(meta, extra = []) {
   return [
     [],
     ['Título', meta.title],
