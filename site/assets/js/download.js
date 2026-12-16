@@ -2,7 +2,7 @@
 // shown as CSV. CSV uses ";" and decimal comma so it opens correctly in Excel configured for
 // Spanish, with a UTF-8 BOM for accents. No values are computed here: the CSV holds exactly
 // the numbers plotted (or, for tables, the raw value behind each formatted cell).
-import { COLORS, PLOTLY } from './config.js';
+import { COLORS, PLOTLY, IMG_ROOT } from './config.js';
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -123,46 +123,210 @@ function plainFonts(obj) {
   return obj;
 }
 
-function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+/* ------------------------------------------------------------------ PNG export */
+// Sized for a Word page: 640 × ~360 layout px drawn at 3× = 1920 px wide, tagged 300 dpi so Word
+// inserts it at 16.3 cm (A4 text width). Fonts, lines and markers are scaled to that size so the
+// image keeps the proportions of a printed chart instead of a stretched screen chart.
+const PNG_W = 640;
+const PNG_SCALE = 3;
+const PNG_DPI = 300;
+const FONT_SCALE = 0.8;          // screen font sizes (13 px base) -> 10.4 px at 640 px wide
+const LOGO_H = 19;               // layout px (≈ 4.5 mm on the page)
+const FOOT_H = 26;               // band under the x axis for the source line and the logo
+
+const TITLE = { size: 14, line: 18 };      // layout px
+const SUB = { size: 10.5, line: 14 };
 
 /**
- * PNG of a chart with its title, subtitle and source drawn in, at 2400×1350 px (or taller for
- * tall charts). Rendered off-screen so the page's chart is not touched.
+ * Rows a horizontal legend above the plot will take at export size, so the top margin leaves room
+ * for it (Plotly wraps legend items but does not reserve space for a legend anchored above the plot).
+ */
+function legendRows(ctx, data, legend, maxW) {
+  const S = PNG_SCALE;
+  const size = ((legend && legend.font && legend.font.size) || 13) * FONT_SCALE;
+  ctx.font = `${size * S}px ${EXPORT_FONT}`;
+  const items = data.filter((t) => t.showlegend !== false && t.visible !== false && t.name)
+    .map((t) => 46 + ctx.measureText(String(t.name).replace(/<br\s*\/?>/gi, ' ')).width / S);
+  let rows = items.length ? 1 : 0;
+  let x = 0;
+  for (const w of items) {
+    if (x && x + w > maxW) { rows += 1; x = 0; }
+    x += w;
+  }
+  return Math.max(rows, 1);
+}
+
+/** Lines of `text` that fit in `maxW` canvas px with the context's current font. */
+function wrapLines(ctx, text, maxW) {
+  const lines = [];
+  let line = '';
+  for (const w of String(text).split(/\s+/).filter(Boolean)) {
+    const next = line ? `${line} ${w}` : w;
+    if (line && ctx.measureText(next).width > maxW) { lines.push(line); line = w; } else line = next;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function scaleFonts(obj) {
+  if (Array.isArray(obj)) { obj.forEach(scaleFonts); return obj; }
+  if (obj && typeof obj === 'object') {
+    for (const [k, v] of Object.entries(obj)) {
+      if (/font$/i.test(k) && v && typeof v === 'object' && typeof v.size === 'number') v.size = Math.round(v.size * FONT_SCALE * 10) / 10;
+      scaleFonts(v);
+    }
+  }
+  return obj;
+}
+
+let logoPromise = null;
+/** The Círculo logo for a white background: the site's header logo with its white text in navy. */
+function exportLogo() {
+  if (!logoPromise) {
+    logoPromise = fetch(IMG_ROOT + 'logo-circulo-50.svg').then((r) => {
+      if (!r.ok) throw new Error(`logo ${r.status}`);
+      return r.text();
+    }).then((svg) => new Promise((resolve, reject) => {
+      const vb = /viewBox="([\d.\s-]+)"/.exec(svg);
+      const [, , vw, vh] = vb ? vb[1].trim().split(/\s+/).map(Number) : [0, 0, 755, 206];
+      const src = svg.replace(/fill:\s*#fff(fff)?\b/gi, `fill: ${COLORS.navy}`)
+        .replace('<svg ', `<svg width="${vw}" height="${vh}" `);
+      const img = new Image();
+      img.onload = () => resolve({ img, ratio: vw / vh });
+      img.onerror = () => reject(new Error('logo image'));
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(src);
+    }));
+    logoPromise.catch(() => { logoPromise = null; });
+  }
+  return logoPromise;
+}
+
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('chart image'));
+    img.src = src;
+  });
+}
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+/** PNG blob with a pHYs chunk (pixels per metre) so Word and others size it at `dpi`. */
+async function withDpi(blob, dpi) {
+  const src = new Uint8Array(await blob.arrayBuffer());
+  const ppm = Math.round(dpi / 0.0254);
+  const chunk = new Uint8Array(21);
+  const dv = new DataView(chunk.buffer);
+  dv.setUint32(0, 9);
+  chunk.set([0x70, 0x48, 0x59, 0x73], 4);           // "pHYs"
+  dv.setUint32(8, ppm); dv.setUint32(12, ppm); chunk[16] = 1;   // unit: metre
+  dv.setUint32(17, crc32(chunk.subarray(4, 17)));
+  const ihdrEnd = 8 + 25;                            // signature + IHDR (13 data bytes + 12)
+  const out = new Uint8Array(src.length + chunk.length);
+  out.set(src.subarray(0, ihdrEnd), 0);
+  out.set(chunk, ihdrEnd);
+  out.set(src.subarray(ihdrEnd), ihdrEnd + chunk.length);
+  return new Blob([out], { type: 'image/png' });
+}
+
+/**
+ * PNG of a chart for documents: title, subtitle, source and the Círculo logo (bottom right, outside
+ * the plot area), at Word text width. Rendered off-screen so the page's chart is not touched.
  */
 export async function downloadPng(Plotly, gd, meta) {
-  const W = 1200;
-  const ratio = gd.clientWidth ? gd.clientHeight / gd.clientWidth : 0.56;
-  const H = Math.round(Math.min(1600, Math.max(560, W * Math.max(ratio, 0.5)))) + 130;
+  const W = PNG_W;
   const src = JSON.parse(JSON.stringify(gd.layout || {}));
   const m = src.margin || {};
+  // Tall charts (many bars, horizontal bars) keep more height; time series get a 16:9-like plot.
+  const ratio = gd.clientWidth ? gd.clientHeight / gd.clientWidth : 0.56;
+  const plotH = ratio > 0.8 ? Math.round(Math.min(480, W * ratio * 0.7)) : 250;
+  // Title and subtitle are drawn on the canvas (below), wrapped to the image width; measure them first.
+  const S = PNG_SCALE;
+  const canvas = document.createElement('canvas');
+  canvas.width = W * S;
+  const ctx = canvas.getContext('2d');
+  const textW = (W - 20) * S;
+  ctx.font = `bold ${TITLE.size * S}px ${EXPORT_FONT}`;
+  const titleLines = wrapLines(ctx, meta.title || '', textW);
+  ctx.font = `${SUB.size * S}px ${EXPORT_FONT}`;
+  const subLines = meta.subtitle ? wrapLines(ctx, meta.subtitle, textW) : [];
+  const head = 10 + titleLines.length * TITLE.line + subLines.length * SUB.line + 4;
+  const legend = src.showlegend && (src.legend || {}).orientation === 'h' && (src.legend || {}).yanchor === 'bottom';
+  const top = head + (legend ? legendRows(ctx, gd.data || [], src.legend, W - 20) * 21 + 12 : 10);
+  const bottom = FOOT_H + 24;     // footer band + room for the x tick labels
+  const H = plotH + top + bottom;
   const layout = {
     ...src,
     width: W, height: H, autosize: false,
     paper_bgcolor: '#FFFFFF', plot_bgcolor: '#FFFFFF',
-    margin: { ...m, l: Math.max(m.l || 0, 60), t: (m.t || 10) + 80, b: (m.b || 8) + 64, r: Math.max(m.r || 0, 24) },
-    title: {
-      text: `<b>${esc(meta.title)}</b>` + (meta.subtitle ? `<br><span style="font-size:13px;color:${COLORS.inkSoft}">${esc(meta.subtitle)}</span>` : ''),
-      x: 0.01, xanchor: 'left', xref: 'container', y: 0.975, yanchor: 'top', yref: 'container',
-      font: { family: EXPORT_FONT, size: 20, color: COLORS.navy },
-    },
-    annotations: [...(src.annotations || []), {
-      xref: 'paper', yref: 'paper', x: 0, y: 0, xanchor: 'left', yanchor: 'top', yshift: -((m.b || 8) + 30),
-      text: esc([meta.source, 'Círculo de Empresarios · La economía en datos'].filter(Boolean).join(' · ')),
-      showarrow: false, align: 'left', font: { family: EXPORT_FONT, size: 11, color: COLORS.muted },
-    }],
+    margin: { ...m, l: Math.max(m.l || 0, 8), r: Math.round(Math.max(m.r || 0, 12) * FONT_SCALE), t: top, b: (m.b || 8) + bottom, pad: 3 },
+    title: { text: '' },
     font: { ...(src.font || {}), family: EXPORT_FONT },
   };
+  // Legend, axes and annotations copied from the screen chart get the same scale as everything else.
+  scaleFonts({ legend: layout.legend, xaxis: layout.xaxis, yaxis: layout.yaxis, yaxis2: layout.yaxis2, annotations: layout.annotations });
+  if (layout.font.size) layout.font.size = Math.round(layout.font.size * FONT_SCALE * 10) / 10;
   plainFonts(layout);
+  const data = scaleFonts(plainFonts(JSON.parse(JSON.stringify(gd.data || []))));
+  for (const t of data) {
+    if (t.marker && typeof t.marker.size === 'number') t.marker.size = Math.max(4, t.marker.size * FONT_SCALE);
+    if (t.textfont && typeof t.textfont.size === 'number') t.textfont.size *= FONT_SCALE;
+  }
   const tmp = document.createElement('div');
   tmp.style.cssText = `position:fixed;left:-20000px;top:0;width:${W}px;height:${H}px;`;
   document.body.append(tmp);
+  let chartUrl;
   try {
-    await Plotly.newPlot(tmp, plainFonts(JSON.parse(JSON.stringify(gd.data || []))), layout,
-      { staticPlot: true, displayModeBar: false, locale: PLOTLY.localeName });
-    const url = await Plotly.toImage(tmp, { format: 'png', width: W, height: H, scale: 2 });
-    save(url, fileName(meta.title, 'png'));
+    await Plotly.newPlot(tmp, data, layout, { staticPlot: true, displayModeBar: false, locale: PLOTLY.localeName });
+    chartUrl = await Plotly.toImage(tmp, { format: 'png', width: W, height: H, scale: PNG_SCALE });
   } finally {
     Plotly.purge(tmp);
     tmp.remove();
   }
+  // Source line and logo are drawn on a canvas in the footer band, so their position is exact
+  // whatever margins Plotly added for tick labels. Without the logo (not loaded) the chart still downloads.
+  canvas.height = H * S;
+  ctx.drawImage(await loadImage(chartUrl), 0, 0);
+  ctx.textBaseline = 'alphabetic';
+  let y = 10 * S;
+  ctx.fillStyle = COLORS.navy;
+  ctx.font = `bold ${TITLE.size * S}px ${EXPORT_FONT}`;
+  for (const l of titleLines) { y += TITLE.line * S; ctx.fillText(l, 10 * S, y - 4 * S); }
+  ctx.fillStyle = COLORS.inkSoft;
+  ctx.font = `${SUB.size * S}px ${EXPORT_FONT}`;
+  for (const l of subLines) { y += SUB.line * S; ctx.fillText(l, 10 * S, y - 3 * S); }
+  let logoW = 0;
+  try {
+    const { img, ratio: lr } = await exportLogo();
+    const lh = LOGO_H * S;
+    logoW = Math.round(lh * lr);
+    ctx.drawImage(img, canvas.width - logoW - 10 * S, canvas.height - lh - 5 * S, logoW, lh);
+  } catch (e) { console.warn('[download] logo not drawn:', e.message); }
+  if (meta.source) {
+    ctx.fillStyle = COLORS.muted;
+    ctx.font = `${9.5 * S}px ${EXPORT_FONT}`;
+    let text = meta.source;
+    const maxW = canvas.width - logoW - 34 * S;
+    while (text.length > 10 && ctx.measureText(text).width > maxW) text = text.slice(0, -2).trimEnd() + '…';
+    ctx.fillText(text, 10 * S, canvas.height - 10 * S);
+  }
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  const out = await withDpi(blob, PNG_DPI);
+  const url = URL.createObjectURL(out);
+  save(url, fileName(meta.title, 'png'));
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
