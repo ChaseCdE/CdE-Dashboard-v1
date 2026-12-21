@@ -20,6 +20,18 @@
     <div id="series-index"></div>
   </main>
   <footer id="site-footer" class="site-footer"></footer>
+  <script>
+    // If the page module cannot load (e.g. an outdated copy in the browser cache), say so instead of a blank page.
+    setTimeout(function () {
+      var el = document.getElementById('series-index');
+      if (el && !el.children.length) {
+        var p = document.createElement('p');
+        p.className = 'empty-msg';
+        p.textContent = 'No se ha podido cargar el índice de series. Recargue la página (Ctrl+F5 o Cmd+Mayús+R).';
+        el.appendChild(p);
+      }
+    }, 8000);
+  </script>
   <script type="module" src="../assets/js/pages/series.js"></script>
 </body>
 </html>

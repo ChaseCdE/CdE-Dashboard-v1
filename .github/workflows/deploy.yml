@@ -37,6 +37,11 @@ jobs:
           rsync -a --exclude 'dev/' site/ _site/
           touch _site/.nojekyll
 
+      # Each deploy gets its own script/stylesheet URLs, so a browser never combines modules
+      # from two deploys (Pages lets browsers cache files for 10 minutes). See the script.
+      - name: Version script and stylesheet URLs
+        run: python3 scripts/version_assets.py _site "$(git rev-parse --short=12 HEAD)"
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
