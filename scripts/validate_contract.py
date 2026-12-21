@@ -308,7 +308,7 @@ def validate(data_dir: Path) -> Report:
     files = {}
     for p in sorted(data_dir.rglob("*.json")):
         rel = p.relative_to(data_dir).as_posix()
-        if rel in ("manifest.json", "releases.json", "calendar.json"):
+        if rel in ("manifest.json", "releases.json", "calendar.json", "catalog.json"):
             continue
         if rel.count("/") != 1:
             r.err(rel, "dataset files must be exactly site/data/<source>/<indicator>.json")
@@ -363,7 +363,35 @@ def validate(data_dir: Path) -> Report:
     for rel in files:
         if rel not in seen:
             r.err(rel, "file not listed in manifest.json")
+    validate_catalog(data_dir, entries, files, r)
     return r
+
+
+def validate_catalog(data_dir: Path, entries: list, files: dict, r: Report) -> None:
+    """site/data/catalog.json ("Índice de series" page) must list exactly the manifest datasets."""
+    cpath = data_dir / "catalog.json"
+    if not cpath.exists():
+        r.err("catalog.json", "missing (rebuild with python -m src.export.catalog)")
+        return
+    try:
+        cat = json.loads(cpath.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        r.err("catalog.json", f"invalid JSON: {e}")
+        return
+    ids = [e.get("id") for e in cat.get("datasets", [])]
+    if ids != [e.get("id") for e in entries]:
+        r.err("catalog.json", "datasets do not match manifest.json (rebuild with python -m src.export.catalog)")
+        return
+    for c, e in zip(cat["datasets"], entries):
+        obj = files.get(e.get("path"))
+        if obj is None:
+            continue
+        if c.get("last_observation") != obj.get("last_observation"):
+            r.err(f"catalog.json [{c['id']}]", "last_observation does not match file")
+        if [f.get("key") for f in c.get("fields", [])] != [f["key"] for f in obj["fields"]]:
+            r.err(f"catalog.json [{c['id']}]", "fields do not match file")
+        if [s.get("key") for s in c.get("series", [])] != [s["key"] for s in obj["series"]]:
+            r.err(f"catalog.json [{c['id']}]", "series do not match file")
 
 
 def main() -> int:

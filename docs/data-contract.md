@@ -192,6 +192,8 @@ Data rules:
 
 ## Changelog
 
+- 2026-12-16 (no version change). `site/data/catalog.json`: index of every dataset (metadata only, no data) for the "Índice de series" page, written by the exporter from the dataset files (`src/export/catalog.py`; rebuild alone with `python -m src.export.catalog`). The validator skips it as a dataset and checks that it lists exactly the manifest datasets.
+
 - 2026-10-29 (no version change). Sources `ecb`, `fed`, `eia` replace Yahoo Finance for exchange rates, US Treasury yields, the dollar index, oil and gas.
 
 - 2026-10-29 (no version change: a new source only adds a prefix). Sources `mivau` and `registradores` (housing prices).
